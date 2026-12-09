@@ -435,6 +435,16 @@ renderHistory();
 lsSet(STATE_KEY, JSON.stringify(state));
 showStorageBanner();
 
+// Ask the browser to keep this app's saved data (only when installed, to avoid a prompt on first visit).
+(async () => {
+  try {
+    const installed = matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+    if (installed && navigator.storage && navigator.storage.persist && !(await navigator.storage.persisted())) {
+      await navigator.storage.persist();
+    }
+  } catch (_) {}
+})();
+
 if ('serviceWorker' in navigator && location.protocol !== 'file:') {
   addEventListener('load', () => { navigator.serviceWorker.register('./sw.js').catch(() => {}); });
 }
