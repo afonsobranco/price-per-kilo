@@ -195,7 +195,7 @@ t('pt-PT formatting', () => {
   assert.equal(C.fmtUnitPrice(7.98, 'mass'), '7,98 €/kg');
   assert.equal(C.fmtUnitPrice(7.98, 'volume'), '7,98 €/l');
   assert.equal(C.fmtUnitPrice(0.045, 'count'), '0,045 €/unit');
-  assert.equal(C.fmtMoney(1234.5), '1234,50 €');
+  assert.equal(C.fmtMoney(1234.5).replace(/\s/g, ' '), '1 234,50 €');
   assert.equal(C.fmtPct(9.4545), '9,5%');
   assert.equal(C.fmtPct(12.4), '12%');
   assert.equal(C.fmtQty(1.98, 'volume'), '1,98 l');
@@ -218,6 +218,74 @@ t('summary line', () => {
   assert.match(s.detail, /Brand B 8,90.€\/l · 10%/);
   const st2 = { title: '', products: st.products };
   assert.equal(C.summarize(st2, C.compare(st2.products)).title, 'Brand A vs Brand B');
+});
+
+/* UX fixes: validation wording, ranges, extreme-ratio warning, capped percentages, thousands separator */
+const sp = (s) => s.replace(/\s/g, ' ');
+t('negative and zero values say "must be above 0"', () => {
+  for (const v of ['-5', '−5', '0', '0,00']) {
+    const e = C.evaluate(P({ price: v, size: '100', unit: 'g' }));
+    assert.equal(e.status, 'invalid');
+    assert.deepEqual(e.problems.map(x => x.msg), ['Price must be above 0.'], v);
+  }
+  assert.equal(C.evaluate(P({ price: '1', size: '-2' })).problems[0].msg, 'Quantity must be above 0.');
+  assert.equal(C.evaluate(P({ price: 'abc', size: '1' })).problems[0].msg, 'Price isn’t a number.');
+  assert.equal(C.evaluate(P({ price: '1', size: '1', packOn: true, pack: '-3' })).problems[0].msg, 'Pack count must be above 0.');
+});
+t('all errors are reported at once, one per field', () => {
+  const e = C.evaluate(P({ price: '-1', size: 'x', packOn: true, pack: '1,5' }));
+  assert.deepEqual(e.problems.map(x => x.field), ['price', 'size', 'pack']);
+  assert.equal(e.problems[2].msg, 'Pack count must be a whole number.');
+});
+t('out-of-range values are rejected, not clamped', () => {
+  assert.match(C.evaluate(P({ price: '999999', size: '1' })).problems[0].msg, /Price must be .* or less/);
+  assert.match(C.evaluate(P({ price: '1', size: '99999999' })).problems[0].msg, /Quantity must be .* or less/);
+  assert.match(C.evaluate(P({ price: '1', size: '1', packOn: true, pack: '5000' })).problems[0].msg, /Pack count must be/);
+  assert.equal(C.evaluate(P({ price: '100000', size: '1' })).status, 'ok');
+});
+t('extreme unit price is flagged on the product', () => {
+  const e = C.evaluate(P({ price: '4,19', size: '1', unit: 'g' }));
+  assert.equal(e.extreme, 'high');
+  assert.equal(sp(C.fmtUnitPrice(e.unitPrice, 'mass')), '4 190,00 €/kg');
+  assert.equal(C.evaluate(P({ price: '4,19', size: '1', unit: 'kg' })).extreme, undefined);
+  assert.equal(C.evaluate(P({ price: '0,10', size: '100', unit: 'kg' })).extreme, 'low');
+  assert.equal(C.evaluate(P({ price: '4000', size: '1', unit: 'un' })).extreme, undefined);
+});
+t('extreme ratio between products raises a warning', () => {
+  const r = C.compare([P({ id: 'a', price: '4,19', size: '1', unit: 'g' }), P({ id: 'b', price: '3', size: '1', unit: 'kg' })]);
+  assert.ok(r.ratioWarn && r.ratioWarn.ratio > 1000);
+  assert.equal(r.ratioWarn.highId, 'a');
+  assert.equal(r.ratioWarn.lowId, 'b');
+  const ok = C.compare([P({ id: 'a', price: '4', size: '1', unit: 'kg' }), P({ id: 'b', price: '5', size: '1', unit: 'kg' })]);
+  assert.equal(ok.ratioWarn, null);
+  const tie = C.compare([P({ id: 'a', price: '4', size: '1', unit: 'kg' }), P({ id: 'b', price: '4', size: '1', unit: 'kg' })]);
+  assert.equal(tie.ratioWarn, null);
+});
+t('% cheaper is capped, % more is capped', () => {
+  assert.equal(C.fmtCheaper(99.97), 'over 99%');
+  assert.equal(C.fmtCheaper(99.4), '99%');
+  assert.equal(C.fmtCheaper(12.4), '12%');
+  assert.equal(sp(C.fmtMore(139566)), 'over 999%');
+  assert.equal(C.fmtMore(999), '999%');
+  assert.equal(C.fmtMore(25), '25%');
+  const r = C.compare([P({ id: 'a', price: '4,19', size: '1', unit: 'g' }), P({ id: 'b', price: '3', size: '1', unit: 'kg' })]);
+  assert.equal(C.fmtCheaper(r.ranked[1].cheaperPct), 'over 99%');
+  const st = { title: '', products: [P({ id: 'a', price: '4,19', size: '1', unit: 'g' }), P({ id: 'b', price: '3', size: '1', unit: 'kg' })] };
+  assert.match(C.summarize(st, C.compare(st.products)).detail, /over 99% cheaper/);
+});
+t('thousands separator in unit prices and numbers', () => {
+  assert.equal(sp(C.fmtPrice(4190)), '4 190,00 €');
+  assert.equal(sp(C.fmtNum(1234567.5)), '1 234 567,5');
+  assert.equal(sp(C.fmtMoney(1000)), '1 000,00 €');
+});
+t('tiny amounts never show as 0,00', () => {
+  assert.equal(sp(C.fmtMoney(0.003)), '< 0,01 €');
+  assert.equal(sp(C.fmtMoney(0)), '0,00 €');
+  assert.equal(sp(C.fmtMoney(0.02)), '0,02 €');
+});
+t('saved comparisons without a custom name still summarise', () => {
+  const h = C.normalizeHistory([{ id: 'x', at: 1, title: 'A vs B', verdict: 'A wins', text: 'A vs B: A wins', state: null }]);
+  assert.equal(h[0].title, 'A vs B');
 });
 
 console.log(`${passed} tests passed${process.exitCode ? ', some FAILED' : ''}`);

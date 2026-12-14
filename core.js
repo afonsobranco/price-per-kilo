@@ -59,11 +59,24 @@ export function parseNum(raw) {
 
 const isInt = (n) => Number.isFinite(n) && Math.abs(n - Math.round(n)) < 1e-9;
 
+/* Field ranges: anything outside them is rejected with a message, never clamped. */
+export const LIMITS = { price: 100000, size: 1000000, pack: 1000 };
+
+/* What is wrong with a typed value: 'nan' (not a number), 'low' (0 or negative) or null (fine). */
+export function numProblem(raw) {
+  const t = String(raw ?? '').trim();
+  const neg = /^[-−–]/.test(t);
+  const n = parseNum(neg ? t.slice(1) : t);
+  if (!Number.isFinite(n)) return 'nan';
+  if (neg || n <= 0) return 'low';
+  return null;
+}
+
 /* ---------- Formatting (pt-PT) ---------- */
 
 const nf = {};
 function fmtFixed(n, d) {
-  if (!nf[d]) nf[d] = new Intl.NumberFormat('pt-PT', { minimumFractionDigits: d, maximumFractionDigits: d });
+  if (!nf[d]) nf[d] = new Intl.NumberFormat('pt-PT', { minimumFractionDigits: d, maximumFractionDigits: d, useGrouping: 'always' });
   return nf[d].format(n).replace(/ /g, ' ');
 }
 /* Unit prices: 2 decimals, 3 below 0,10 so cheap items still differ. */
@@ -72,17 +85,34 @@ export function fmtPrice(n) {
   const d = Math.abs(n) > 0 && Math.abs(n) < 0.1 ? 3 : 2;
   return fmtFixed(n, d) + ' €';
 }
-export function fmtMoney(n) { return Number.isFinite(n) ? fmtFixed(n, 2) + ' €' : '–'; }
+/* Money: always 2 decimals. Amounts that would round to 0,00 read "< 0,01 €" instead of a misleading zero. */
+export function fmtMoney(n) {
+  if (!Number.isFinite(n)) return '–';
+  if (n > 0 && n < 0.005) return '<\u00a0' + fmtFixed(0.01, 2) + '\u00a0€';
+  return fmtFixed(n, 2) + '\u00a0€';
+}
 export function fmtUnitPrice(n, kind) { return fmtPrice(n) + '/' + KINDS[kind].noun; }
 export function fmtPct(n) {
   if (!Number.isFinite(n)) return '–';
   const d = n < 10 ? 1 : 0;
   return fmtFixed(n, d).replace(/,0$/, '') + '%';
 }
+/* "% cheaper" can't honestly reach 100: anything from 99,5 up reads "over 99%". */
+export const PCT_CHEAPER_CAP = 99;
+export function fmtCheaper(n) {
+  if (!Number.isFinite(n)) return '–';
+  return n >= PCT_CHEAPER_CAP + 0.5 ? `over ${PCT_CHEAPER_CAP}%` : fmtPct(n);
+}
+/* "% more" has no ceiling, so very large figures read "over 999%". */
+export const PCT_MORE_CAP = 999;
+export function fmtMore(n) {
+  if (!Number.isFinite(n)) return '–';
+  return n > PCT_MORE_CAP ? `over ${fmtFixed(PCT_MORE_CAP, 0)}%` : fmtPct(n);
+}
 /* Plain number, up to 3 decimals, no trailing zeros. */
 export function fmtNum(n, max = 3) {
   if (!Number.isFinite(n)) return '–';
-  return new Intl.NumberFormat('pt-PT', { maximumFractionDigits: max }).format(n).replace(/ /g, ' ');
+  return new Intl.NumberFormat('pt-PT', { maximumFractionDigits: max, useGrouping: 'always' }).format(n).replace(/ /g, ' ');
 }
 /* A base quantity in a friendly unit: 0.33 l → "33 cl"? Keep it simple: < 1 kg → g, < 1 l → ml. */
 export function fmtQty(base, kind) {
@@ -157,6 +187,10 @@ export function priceForTarget(target, deal) {
   return Number.isFinite(v) ? { value: v, bundle: 0 } : null;
 }
 
+/* Sanity limits for a unit price (€ per kg or l). Beyond them the numbers are possible but usually a typo
+   in the quantity or the unit (1 g instead of 1 kg), so the UI shows a visible warning. Never blocks. */
+export const SANITY = { maxUnit: 1000, minUnit: 0.02, ratio: 20 };
+
 /* Evaluate one product. Returns an object describing it, with `status`:
    'empty' (nothing typed), 'incomplete' (missing price/quantity), 'invalid' (bad value), 'deal' (deal fields unusable and
    no regular price to fall back on) or 'ok'. When the deal's fields are unusable but there is a price, the status is 'ok' at the
@@ -175,11 +209,26 @@ export function evaluate(p) {
   const sizeTyped = String(p.size ?? '').trim() !== '';
   if (!priceTyped && !sizeTyped && dealType === 'none') { out.status = 'empty'; return out; }
 
-  if (priceTyped && !(P >= 0)) out.problems.push({ field: 'price', msg: 'Price isn’t a number.' });
-  else if (priceTyped && P === 0) out.problems.push({ field: 'price', msg: 'Price must be more than 0.' });
-  if (sizeTyped && !(size >= 0)) out.problems.push({ field: 'size', msg: 'Quantity isn’t a number.' });
-  else if (sizeTyped && size === 0) out.problems.push({ field: 'size', msg: 'Quantity must be more than 0.' });
-  if (p.packOn && String(p.pack ?? '').trim() && !(pack > 0)) out.problems.push({ field: 'pack', msg: 'Pack count must be more than 0.' });
+  const bad = (field, msg) => out.problems.push({ field, msg });
+  if (priceTyped) {
+    const k = numProblem(p.price);
+    if (k === 'nan') bad('price', 'Price isn’t a number.');
+    else if (k === 'low') bad('price', 'Price must be above 0.');
+    else if (P > LIMITS.price) bad('price', `Price must be ${fmtNum(LIMITS.price)} € or less.`);
+  }
+  if (sizeTyped) {
+    const k = numProblem(p.size);
+    if (k === 'nan') bad('size', 'Quantity isn’t a number.');
+    else if (k === 'low') bad('size', 'Quantity must be above 0.');
+    else if (size > LIMITS.size) bad('size', `Quantity must be ${fmtNum(LIMITS.size)} or less.`);
+  }
+  if (p.packOn && String(p.pack ?? '').trim()) {
+    const k = numProblem(p.pack);
+    if (k === 'nan') bad('pack', 'Pack count isn’t a number.');
+    else if (k === 'low') bad('pack', 'Pack count must be above 0.');
+    else if (!isInt(pack)) bad('pack', 'Pack count must be a whole number.');
+    else if (pack > LIMITS.pack) bad('pack', `Pack count must be ${fmtNum(LIMITS.pack)} or less.`);
+  }
   if (out.problems.length) { out.status = 'invalid'; return out; }
 
   const priceOptional = dealType === 'nfor';
@@ -202,6 +251,10 @@ export function evaluate(p) {
   out.perItem = deal.perItem;
   out.unitPrice = deal.perItem / out.qty;
   out.regularUnit = priceTyped ? P / out.qty : NaN;
+  if (kind !== 'count') {
+    if (out.unitPrice > SANITY.maxUnit) out.extreme = 'high';
+    else if (out.unitPrice > 0 && out.unitPrice < SANITY.minUnit) out.extreme = 'low';
+  }
   out.multibuy = deal.minBuy > 1;
   return out;
 }
@@ -232,6 +285,10 @@ export function compare(products) {
   res.status = res.excluded.length ? 'partial' : 'ok';
   const winner = ranked[0];
   res.winnerId = winner.id;
+  const worst = ranked[ranked.length - 1];
+  const ratio = best > 0 ? worst.unitPrice / best : Infinity;
+  res.ratio = ratio;
+  res.ratioWarn = !res.allTied && ratio >= SANITY.ratio ? { highId: worst.id, lowId: winner.id, ratio } : null;
   res.ranked = ranked.map((e, i) => {
     const row = { id: e.id, unitPrice: e.unitPrice, tied: tol(e.unitPrice), rank: i };
     if (row.tied) {
@@ -304,7 +361,7 @@ export function summarize(state, res) {
   const others = rest.slice(0, 2).map(r => `${name(r.id)} ${fmtUnitPrice(r.unitPrice, res.kind)}`);
   if (rest.length > 2) others.push(`${rest.length - 2} more`);
   const second = res.ranked.find(r => !r.tied);
-  const detail = others.length ? `vs ${others.join(', ')}` + (second ? ` · ${fmtPct(second.cheaperPct)} cheaper` : '') : '';
+  const detail = others.length ? `vs ${others.join(', ')}` + (second ? ` · ${fmtCheaper(second.cheaperPct)} cheaper` : '') : '';
   return { title, verdict, detail, text: `${title}: ${verdict}` };
 }
 

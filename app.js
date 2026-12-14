@@ -27,6 +27,9 @@ const productById = (id) => state.products.find(p => p.id === id);
 const indexOf = (id) => state.products.findIndex(p => p.id === id);
 const nameOf = (id) => { const i = indexOf(id); return C.displayName(state.products[i], i); };
 
+const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)');
+const smooth = () => (reduceMotion.matches ? 'auto' : 'smooth');
+
 /* ---------- Product cards ---------- */
 
 const UNIT_OPTIONS = Object.entries(C.UNITS).map(([k, u]) => `<option value="${k}">${u.label}</option>`).join('');
@@ -64,18 +67,20 @@ function cardHTML(p, i) {
     <div class="pc-grid">
       <div class="field">
         <label for="pr-${uid}">Price</label>
-        <span class="ctl" data-ctl="price"><input id="pr-${uid}" type="text" inputmode="decimal" autocomplete="off" enterkeyhint="next" spellcheck="false" data-field="price" value="${esc(p.price)}" placeholder="0,00" aria-label="Product ${L} price in euros"><span class="suffix" aria-hidden="true">€</span></span>
+        <span class="ctl" data-ctl="price"><input id="pr-${uid}" type="text" inputmode="decimal" autocomplete="off" enterkeyhint="next" spellcheck="false" data-field="price" value="${esc(p.price)}" placeholder="0,00" aria-label="Product ${L} price in euros" aria-invalid="false" aria-describedby="er-price-${uid}"><span class="suffix" aria-hidden="true">€</span></span>
       </div>
       <div class="field">
         <span class="lbl"><label for="sz-${uid}" data-size-label>${p.packOn ? 'Each item' : 'Quantity'}</label>
           <button type="button" class="link-btn" data-pack aria-pressed="${p.packOn}" aria-label="Pack of several items" title="Pack of several items (e.g. 6 × 33 cl)">${icon('pack')}Pack</button></span>
-        <span class="ctl" data-ctl="size"><input id="sz-${uid}" type="text" inputmode="decimal" autocomplete="off" enterkeyhint="next" spellcheck="false" data-field="size" value="${esc(p.size)}" placeholder="500" aria-label="Product ${L} ${p.packOn ? 'size of each item' : 'quantity'}"><select data-field="unit" aria-label="Product ${L} unit">${UNIT_OPTIONS}</select></span>
+        <span class="ctl" data-ctl="size"><input id="sz-${uid}" type="text" inputmode="decimal" autocomplete="off" enterkeyhint="next" spellcheck="false" data-field="size" value="${esc(p.size)}" placeholder="500" aria-label="Product ${L} ${p.packOn ? 'size of each item' : 'quantity'}" aria-invalid="false" aria-describedby="er-size-${uid}"><select data-field="unit" aria-label="Product ${L} unit">${UNIT_OPTIONS}</select></span>
       </div>
     </div>
+    <div class="ferrs"><p class="ferr" id="er-price-${uid}" data-err="price"></p><p class="ferr" id="er-size-${uid}" data-err="size"></p></div>
     <div class="pack-row" data-pack-row ${p.packOn ? '' : 'hidden'}>
       <label for="pk-${uid}">Items in the pack</label>
-      <span class="ctl mini" data-ctl="pack"><input id="pk-${uid}" type="text" inputmode="numeric" autocomplete="off" enterkeyhint="next" data-field="pack" value="${esc(p.pack)}" placeholder="6" aria-label="Product ${L} items in the pack"></span>
+      <span class="ctl mini" data-ctl="pack"><input id="pk-${uid}" type="text" inputmode="numeric" autocomplete="off" enterkeyhint="next" data-field="pack" value="${esc(p.pack)}" placeholder="6" aria-label="Product ${L} items in the pack" aria-invalid="false" aria-describedby="er-pack-${uid}"></span>
       <span class="eq" data-pack-sum></span>
+      <p class="ferr" id="er-pack-${uid}" data-err="pack"></p>
     </div>
     <div class="pc-deal">
       <div class="deal-select-wrap">
@@ -109,7 +114,7 @@ function kindWord(kind) { return { mass: 'weight (g, kg)', volume: 'volume (ml, 
 
 function cardOutput(e, p, i, res) {
   if (e.status === 'empty') return `<p class="msg">Enter the price and quantity.</p>`;
-  if (e.status === 'invalid') return `<p class="msg bad">${icon('alert')}${esc(e.problems[0].msg)}</p>`;
+  if (e.status === 'invalid') return `<p class="msg bad">${icon('alert')}Fix the highlighted value to see the price.</p>`;
   if (e.status === 'incomplete') return `<p class="msg">Add the ${e.missing.join(' and ')}.</p>`;
   const lines = [];
   let pill = '';
@@ -120,7 +125,7 @@ function cardOutput(e, p, i, res) {
     if (excluded) pill = `<span class="pill na">Not comparable</span>`;
     else if (row && row.tied && res.winnerIds.length > 1) pill = `<span class="pill tie">${icon('equal')}Joint cheapest</span>`;
     else if (row && row.tied) pill = `<span class="pill win">${icon('trophy')}Cheapest</span>`;
-    else if (row) pill = `<span class="pill more">${icon('up')}${C.fmtPct(row.morePct)} more</span>`;
+    else if (row) pill = `<span class="pill more">${icon('up')}${C.fmtMore(row.morePct)} more</span>`;
   } else if (res.status === 'mixed') pill = `<span class="pill na">Not comparable</span>`;
 
   const d = e.deal;
@@ -135,6 +140,7 @@ function cardOutput(e, p, i, res) {
   } else if (e.dealType === 'card') {
     lines.push(`${C.fmtMoney(d.credit)} back on the card${d.creditCounted ? ', counted as a discount' : ', not counted'}${d.creditCounted ? ` · shelf ${C.fmtUnitPrice(e.regularUnit, e.kind)}` : ''}`);
   }
+  if (e.extreme) lines.push(`<span class="warn-text">${icon('alert')}${e.extreme === 'high' ? `Over ${C.fmtNum(C.SANITY.maxUnit)} €/${C.KINDS[e.kind].noun}.` : `Under ${C.fmtNum(C.SANITY.minUnit)} €/${C.KINDS[e.kind].noun}.`} Check the quantity and unit.</span>`);
   if (p.packOn) lines.push(`${C.fmtNum(e.pack)} × ${C.fmtNum(e.size)} ${C.UNITS[e.unit].label} = ${C.fmtQty(e.qty, e.kind)}`);
   return `<div class="row"><div class="uprice">${fmtUP(e.unitPrice, e.kind)}</div>${pill}</div>${lines.length ? `<ul class="lines">${lines.map(l => `<li>${l}</li>`).join('')}</ul>` : ''}`;
 }
@@ -143,10 +149,23 @@ function fmtUP(v, kind) {
   return `${C.fmtPrice(v).replace(' €', '')}<small> €/${C.KINDS[kind].noun}</small>`;
 }
 
+function invalidNotice(res) {
+  const bad = res.evals.map((e, i) => e.status === 'invalid' ? nameOf(e.id) : null).filter(Boolean);
+  if (!bad.length) return '';
+  return `<div class="notice warn">${icon('alert')}<span>${esc(bad.join(', '))} ${bad.length > 1 ? 'have' : 'has'} a value to fix and ${bad.length > 1 ? 'aren’t' : 'isn’t'} included.</span></div>`;
+}
+function ratioNotice(res) {
+  const w = res.ratioWarn;
+  if (!w) return '';
+  const n = w.ratio > 9999 ? 'over ' + C.fmtNum(9999) : C.fmtNum(Math.round(w.ratio));
+  return `<div class="notice warn" role="alert">${icon('alert')}<span><strong>Check the quantities.</strong> ${esc(nameOf(w.highId))} costs ${n}× more per ${C.KINDS[res.kind].noun} than ${esc(nameOf(w.lowId))}. A wrong unit (g instead of kg, ml instead of l) is the usual cause.</span></div>`;
+}
+
 function resultsHTML(res) {
+  const inv = invalidNotice(res);
   if (res.status === 'waiting') {
     const need = 2 - res.ok;
-    return `<div class="empty-state">${icon('scale')}<span>${need === 2 ? 'Enter the price and quantity of two products to compare them.' : 'One more product with a price and quantity and you’ll see which is cheaper.'}</span></div>`;
+    return `<div class="empty-state">${icon('scale')}<span>${need === 2 ? 'Enter the price and quantity of two products to compare them.' : 'One more product with a price and quantity and you’ll see which is cheaper.'}</span></div>${inv}`;
   }
   if (res.status === 'mixed') {
     const kinds = res.kinds.map(k => C.KINDS[k].per).join(' with ');
@@ -161,9 +180,9 @@ function resultsHTML(res) {
   } else {
     const head = W.length > 1 ? `${esc(W.join(' and '))} tie as cheapest` : `<span class="acc">${esc(W[0])}</span> is cheapest`;
     const second = res.ranked.find(r => !r.tied);
-    html += `<p class="big">${head}</p><p class="sub">${esc(per)} · <strong>${C.fmtPct(second.cheaperPct)} cheaper</strong> than ${esc(nameOf(second.id))}</p>`;
+    html += `<p class="big">${head}</p><p class="sub">${esc(per)} · <strong>${C.fmtCheaper(second.cheaperPct)} cheaper</strong> than ${esc(nameOf(second.id))}</p>`;
   }
-  html += '</div>';
+  html += '</div>' + ratioNotice(res) + inv;
 
   const wEval = res.evals.find(e => e.id === res.winnerId);
   if (wEval && wEval.multibuy) {
@@ -185,7 +204,7 @@ function resultsHTML(res) {
           : `${n} would need to cost <strong>${C.fmtMoney(be.value)}</strong>${p.deal.type !== 'none' && !res.evals.find(x => x.id === r.id).dealError && !(p.deal.type === 'card' && !p.deal.counts) ? ' (shelf price, same deal)' : ''} to match ${wName}${Number.isFinite(C.parseNum(p.price)) ? `, now ${C.fmtMoney(C.parseNum(p.price))}` : ''}.`;
       }
       return `<li class="cmp">
-        <div class="cmp-top"><span class="nm">${n}</span><span class="up">${C.fmtUnitPrice(r.unitPrice, res.kind)} · +${C.fmtPct(r.morePct)}</span></div>
+        <div class="cmp-top"><span class="nm">${n}</span><span class="up">${C.fmtUnitPrice(r.unitPrice, res.kind)} · ${C.fmtMore(r.morePct)} more</span></div>
         <p>For the same ${C.fmtQty(r.sameQty, res.kind)}: ${wName} ${C.fmtMoney(r.winnerCostSameQty)}, ${n} ${C.fmtMoney(r.thisCostSameQty)}. <span class="save">You save ${C.fmtMoney(r.saved)}</span>${Math.abs(r.sameQty - 1) > 1e-9 ? ` (${C.fmtMoney(r.diffPerBase)} per ${C.KINDS[res.kind].noun})` : ''}.</p>
         ${beText ? `<p>${beText}</p>` : ''}
       </li>`;
@@ -207,15 +226,54 @@ function update() {
     const e = res.evals[i];
     card.querySelector('[data-out]').innerHTML = cardOutput(e, p, i, res);
     card.classList.toggle('is-winner', (res.status === 'ok' || res.status === 'partial') && res.winnerIds.includes(p.id) && !res.allTied);
-    const bad = new Set((e.problems || []).map(x => x.field));
-    ['price', 'size', 'pack'].forEach(f => card.querySelector(`[data-ctl="${f}"]`)?.classList.toggle('bad', bad.has(f)));
-    card.querySelectorAll('input[data-field="price"],input[data-field="size"],input[data-field="pack"]').forEach(inp => inp.setAttribute('aria-invalid', String(bad.has(inp.dataset.field))));
+    const probs = new Map((e.problems || []).map(x => [x.field, x.msg]));
+    ['price', 'size', 'pack'].forEach(f => {
+      card.querySelector(`[data-ctl="${f}"]`)?.classList.toggle('bad', probs.has(f));
+      const er = card.querySelector(`[data-err="${f}"]`);
+      if (er) er.textContent = probs.get(f) || '';
+    });
+    card.querySelectorAll('input[data-field="price"],input[data-field="size"],input[data-field="pack"]').forEach(inp => inp.setAttribute('aria-invalid', String(probs.has(inp.dataset.field))));
     const sum = card.querySelector('[data-pack-sum]');
     if (sum) sum.textContent = p.packOn && Number.isFinite(e.qty) ? `= ${C.fmtQty(e.qty, e.kind).replace(/ /g, ' ')} in total` : '';
   });
   $('#res-body').innerHTML = resultsHTML(res);
   $('#save-btn').disabled = !(res.ranked && res.ranked.length >= 2);
+  updateBar(res);
 }
+
+/* ---------- Sticky result bar (stacked layout: the verdict is below the products) ---------- */
+let resultsVisible = false;
+function updateBar(res) {
+  const bar = $('#rbar');
+  let has = false;
+  if (res.ranked && res.ranked.length >= 2 && (res.status === 'ok' || res.status === 'partial')) {
+    has = true;
+    const per = C.fmtUnitPrice(res.ranked[0].unitPrice, res.kind);
+    if (res.allTied) { $('#rb-t').textContent = 'Same price'; $('#rb-s').textContent = per; }
+    else {
+      const W = res.winnerIds.map(nameOf);
+      const second = res.ranked.find(r => !r.tied);
+      $('#rb-t').textContent = W.length > 1 ? `${W.join(' and ')} tie as cheapest` : `${W[0]} is cheapest`;
+      $('#rb-s').textContent = `${per} · ${C.fmtCheaper(second.cheaperPct)} cheaper`;
+    }
+  }
+  document.body.classList.toggle('rbar-on', has);
+  bar.dataset.has = has ? '1' : '';
+  syncBar();
+}
+function syncBar() {
+  const bar = $('#rbar');
+  const show = bar.dataset.has === '1' && !resultsVisible;
+  bar.hidden = !show;
+  document.documentElement.style.setProperty('--rbar-h', show && getComputedStyle(bar).display !== 'none' ? '66px' : '0px');
+}
+if ('IntersectionObserver' in window) {
+  new IntersectionObserver((en) => { resultsVisible = en[0].isIntersecting; syncBar(); }, { threshold: 0.2 }).observe($('#results'));
+}
+$('#rbar').addEventListener('click', () => $('#results').scrollIntoView({ block: 'start', behavior: smooth() }));
+addEventListener('resize', syncBar);
+document.addEventListener('focusin', (ev) => { if (ev.target.matches?.('input, select, textarea')) document.body.classList.add('typing'); });
+document.addEventListener('focusout', () => document.body.classList.remove('typing'));
 
 /* ---------- Events ---------- */
 
@@ -307,7 +365,7 @@ $('#add-btn').addEventListener('click', () => {
   state.products.push(p);
   saveState();
   renderProducts(`#pr-${p.id}`);
-  $(`[data-id="${p.id}"]`)?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  $(`[data-id="${p.id}"]`)?.scrollIntoView({ block: 'nearest', behavior: smooth() });
 });
 
 function snapshot() { return JSON.stringify(state); }
@@ -325,7 +383,7 @@ $('#new-btn').addEventListener('click', () => {
   $('#title').value = '';
   saveState();
   renderProducts();
-  window.scrollTo({ top: 0, behavior: 'smooth' });
+  window.scrollTo({ top: 0, behavior: smooth() });
   const first = $('#products input[data-field="price"]');
   if (first) first.focus({ preventScroll: true });
   const hadData = JSON.parse(before).products.some(p => p.price || p.size) || JSON.parse(before).title;
@@ -358,16 +416,36 @@ function renderHistory() {
   $('#hist-count').textContent = history.length ? String(history.length) : '';
 }
 
+const saveDlg = $('#save-dlg');
 $('#save-btn').addEventListener('click', () => {
   const res = C.compare(state.products);
   const s = C.summarize(state, res);
   if (!s) return;
-  history.unshift({ id: Math.random().toString(36).slice(2, 9), at: Date.now(), title: s.title, verdict: s.verdict, detail: s.detail, text: s.text, state: JSON.parse(snapshot()) });
+  hideToast();
+  $('#save-name').value = s.title;
+  if (typeof saveDlg.showModal === 'function') saveDlg.showModal(); else commitSave(s.title);
+  $('#save-name').focus();
+  $('#save-name').select();
+});
+function commitSave(name) {
+  const res = C.compare(state.products);
+  const s = C.summarize(state, res);
+  if (!s) return;
+  const title = (name || '').trim().slice(0, 80) || s.title;
+  history.unshift({ id: Math.random().toString(36).slice(2, 9), at: Date.now(), title, verdict: s.verdict, detail: s.detail, text: `${title}: ${s.verdict}`, state: JSON.parse(snapshot()) });
   history = history.slice(0, C.HISTORY_MAX);
   saveHistory();
   renderHistory();
   toast('Result saved.');
+}
+$('#save-form').addEventListener('submit', (ev) => {
+  ev.preventDefault();
+  const name = $('#save-name').value;
+  saveDlg.close();
+  commitSave(name);
 });
+$('#save-cancel').addEventListener('click', () => saveDlg.close());
+saveDlg.addEventListener('click', (ev) => { if (ev.target === saveDlg) saveDlg.close(); }); // backdrop
 
 $('#hist').addEventListener('click', (ev) => {
   const li = ev.target.closest('li[data-hid]');
@@ -383,13 +461,14 @@ $('#hist').addEventListener('click', (ev) => {
   } else if (ev.target.closest('[data-hopen]')) {
     const before = snapshot();
     restore(JSON.stringify(history[i].state));
-    window.scrollTo({ top: 0, behavior: 'smooth' });
+    window.scrollTo({ top: 0, behavior: smooth() });
     toast(`Opened “${history[i].title}”.`, () => restore(before));
   }
 });
 
 /* ---------- Toast ---------- */
 let toastTimer, toastUndo;
+function hideToast() { clearTimeout(toastTimer); toastUndo = null; $('#toast').hidden = true; document.documentElement.style.removeProperty('--toast'); }
 function toast(text, undo) {
   $('#toast-text').textContent = text;
   const btn = $('#toast-btn');
@@ -397,9 +476,9 @@ function toast(text, undo) {
   btn.hidden = !undo;
   $('#toast').hidden = false;
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => { $('#toast').hidden = true; }, undo ? 7000 : 2600);
+  toastTimer = setTimeout(hideToast, undo ? 5000 : 4000);
 }
-$('#toast-btn').addEventListener('click', () => { if (toastUndo) toastUndo(); toastUndo = null; $('#toast').hidden = true; });
+$('#toast-btn').addEventListener('click', () => { const u = toastUndo; hideToast(); if (u) u(); });
 
 /* ---------- Theme ---------- */
 const darkMQ = matchMedia('(prefers-color-scheme: dark)');
